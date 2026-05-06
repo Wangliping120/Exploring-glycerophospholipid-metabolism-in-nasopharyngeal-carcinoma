@@ -1,0 +1,585 @@
+
+expFile="allthree.txt"     #表达输入文件
+geneFile="CAgene.txt"        #基因列表文件
+rt=read.table(expFile, header=T, sep="\t", check.names=F,row.names = 1)
+#提取目标基因集表达量
+geneRT=read.table(geneFile, header=F, sep="\t", check.names=F)
+sameGene=intersect(row.names(rt), as.vector(geneRT[,1]))
+rt=rt[sameGene,]
+
+#读取生存数据
+cli=read.table("time.txt",sep="\t",check.names=F,header=T,row.names=1)     #读取临床文件
+data<-t(rt)
+#表达数据与生存数据合并并输出结果
+sameSample=intersect(row.names(data),row.names(cli))
+data=data[sameSample,]
+dim(data)
+cli=cli[sameSample,]
+dim(cli)
+out=cbind(cli,data)
+out=cbind(id=row.names(out),out)
+write.table(out,file="CAgenemergeTime.txt",sep="\t",row.names=F,quote=F)
+
+  #if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("limma")
+
+#install.packages('survival')
+#install.packages("survminer")
+
+
+#引用包
+library(limma)
+library(survival)
+library(survminer)
+
+expFile="CAgenemergeTime.txt"            #共表达mRNA的表达文件
+
+#读取表达文件，并对输入文件整理
+rt=read.table(expFile, header=T, sep="\t", check.names=F, row.names=1)
+
+#对mRNA进行循环，找出预后相关的mRNA
+outTab=data.frame()
+for(gene in colnames(rt)[3:ncol(rt)]){
+  #提取mRNA信息
+  data=rt[,c("futime", "fustat", gene)]
+  colnames(data)=c("futime", "fustat", "gene")
+  
+  #获取最优cutoff,并对样品进行分组
+  res.cut=surv_cutpoint(data, time = "futime", event = "fustat", variables =c("gene"))
+  res.cat=surv_categorize(res.cut)
+  fit=survfit(Surv(futime, fustat) ~gene, data = res.cat)
+  
+  #比较高低表达组生存差异
+  diff=survdiff(Surv(futime, fustat) ~gene, data =res.cat)
+  pValue=1-pchisq(diff$chisq, df=1)
+  outVector=cbind(gene, res.cut$cutpoint[1], pValue)
+  outTab=rbind(outTab,outVector)
+ if(pValue<1){
+  if(pValue<0.001){
+    pValue="p<0.001"
+  }else{
+    pValue=paste0("p=",sprintf("%.03f",pValue))
+  }
+  
+  #绘制生存曲线
+  surPlot=ggsurvplot(fit,
+                     data=res.cat,
+                     pval=pValue,
+                     pval.size=6,
+                     legend.title=gene,
+                     legend.labs=c("high","low"),
+                     xlab="Time(years)",
+                     ylab="Overall survival",
+                     palette=c("red", "blue"),
+                     break.time.by=1,
+                     conf.int=F,
+                     risk.table=T,
+                     risk.table.title="",
+                     risk.table.height=.25)
+  
+  #输出图形
+  pdf(file=paste0("sur.",gene,".pdf"),onefile = FALSE,
+      width = 5.5,       #图片的宽度
+      height =5)         #图片的高度
+  print(surPlot)
+  dev.off()
+  }
+}
+
+#输出基因和p值表格文件
+outTab=outTab[order(as.numeric(as.vector(outTab[,"pValue"]))),]
+write.table(outTab, file="survival.txt", sep="\t", row.names=F, quote=F)
+
+
+library(reshape2)
+library(ggplot2)
+library(ggpubr)
+
+exp=read.table("allthree.txt", header=T, sep="\t", check.names=F,row.names = 1)
+library(stringr)
+exp<-exp[,!str_detect(colnames(exp),"CD45")]
+exp=log2(exp+1)
+
+#读取基因列表文件
+gene=read.table("CAEBER.txt", header=F, sep="\t", check.names=F)
+sameGene=intersect(rownames(exp),as.vector(gene[,1]))
+data=t(exp[sameGene,])
+
+data<-as.data.frame(data)
+data$Group<-ifelse(str_detect(rownames(data),"PanCK"),"PanCK","Epi")
+
+rt1<-data
+#把数据转换成ggplot2输入文件
+rt1=melt(rt1,id.vars=c("Group"))
+colnames(rt1)=c("Group","Gene","Expression")
+
+#设置比较组
+group=levels(factor(rt1$Group,levels=c("PanCK","Epi")))
+rt1$Group=factor(rt1$Group, levels=c("PanCK","Epi"))
+rt1$Gene=factor(rt1$Gene,levels=c("AGPAT3","DGAT2","SLC44A1","AGPAT5","LPGAT1"))
+
+comp=combn(group,2)
+my_comparisons=list()
+for(j in 1:ncol(comp)){my_comparisons[[j]]<-comp[,j]}
+
+#绘制箱线图
+boxplot=ggboxplot(rt1, x="Gene", y="Expression", fill="Group",
+                  xlab="",
+                  ylab="Expression",
+                  legend.title="Group",
+                  width=0.8,
+                  palette = c("#E4BF55","#076700") )+
+  rotate_x_text(50)+
+  stat_compare_means(aes(group=Group),
+                     method="wilcox.test",
+                     label="p.format")
+
+#输出图片
+pdf(file="CAEBER.pdf", width=8, height=6)
+print(boxplot)
+dev.off()
+
+
+
+library(limma)
+library(reshape2)
+library(ggplot2)
+library(ggpubr)
+
+exp=read.table("gene_GSE12452.txt", header=T, sep="\t", check.names=F,row.names = 1)
+
+#读取基因列表文件
+gene=read.table("CAEBER.txt", header=F, sep="\t", check.names=F)
+sameGene=intersect(rownames(exp),as.vector(gene[,1]))
+data=as.data.frame(t(exp[sameGene,]))
+Group<-c(rep("Normal",10),rep("NPC",31))
+rt1<-cbind(Group,data)
+
+#把数据转换成ggplot2输入文件
+rt1=melt(rt1,id.vars=c("Group"))
+colnames(rt1)=c("Group","Gene","Expression")
+
+#设置比较组
+group=levels(factor(rt1$Group,levels=c("NPC","Normal")))
+rt1$Group=factor(rt1$Group, levels=c("NPC","Normal"))
+rt1$Gene=factor(rt1$Gene,levels=c("AGPAT3","DGAT2","SLC44A1","AGPAT5","LPGAT1"))
+comp=combn(group,2)
+my_comparisons=list()
+for(j in 1:ncol(comp)){my_comparisons[[j]]<-comp[,j]}
+
+#绘制箱线图
+boxplot=ggboxplot(rt1, x="Gene", y="Expression", fill="Group",
+                  xlab="",
+                  ylab="Expression",
+                  legend.title="Group",
+                  width=0.8,
+                  palette = c("#89BBB3","#E0CCAD") )+
+  rotate_x_text(50)+
+  stat_compare_means(aes(group=Group),
+                     method="wilcox.test",
+                     label="p.format")
+
+#输出图片
+pdf(file="CAEBERdiff.pdf", width=8, height=6)
+print(boxplot)
+dev.off()
+
+
+
+library(Seurat)
+library(tibble)
+library(openxlsx)
+library(ggplot2)
+library(ggpubr)
+library(patchwork)
+library(tidyverse)
+library(pROC)
+#提取表达矩阵
+expression_matrix <- as.matrix(GetAssayData(object = stRNA, layer = "data"))
+gene <- c("AGPAT3",
+           "DGAT2",
+           "SLC44A1",
+           "AGPAT5",
+           "LPGAT1")
+expression_matrix <- as.data.frame(expression_matrix)
+expr <- t(expression_matrix[gene,])
+
+
+region <- column_to_rownames(region,"Barcode")
+
+expr <- merge(expr,region,by=0)
+expr <- column_to_rownames(expr,"Row.names")
+
+data <- expr
+data$region <- gsub("Cancer","Cancer-",data$region)
+data$region <- gsub("Epithelium","Epithelium-",data$region)
+data$region <- gsub("Fibrocyte","Fibrocyte-",data$region)
+data$region <- gsub("Immune","Immune-",data$region)
+data$region <- gsub("Cancer--immune","Cancer_immune-",data$region)
+
+data <- separate(data = data,col = region,
+                 into = c("region","ID"),sep = "-")
+data <- rownames_to_column(data, "Barcode")
+data <- separate(data = data,col = Barcode,
+                 into = c("sample","Barcode"),sep = "-")
+group <- read.xlsx("分组.xlsx")
+data2 <- merge(data,group,by=1)
+save(data2,file = "data.Rdata")
+write.xlsx(data2,file = "data.xlsx")
+
+load("data.Rdata")
+
+data3 <- data2[,c(3:7,8,10)]
+
+#############按CA样本分组#############
+data4 <- data3[,-6]
+
+data4$CA <- replace(data4$CA,data4$CA == "NPC",1)
+data4$CA <- replace(data4$CA,data4$CA == "CIH",0)
+
+colnames(data4)[6] <- "group"
+data <- data4
+data$group <- factor(data$group)
+str(data)
+colnames(data)
+gene <- c("AGPAT3",
+          "AGPAT5",
+          "DGAT2",
+          "LPGAT1",
+          "SLC44A1")
+data<-data[,c("AGPAT3",
+              "AGPAT5",
+              "DGAT2",
+              "LPGAT1",
+              "SLC44A1",
+              "group")]
+####所有指标联合
+#建立逻辑回归
+f <- glm(group ~ AGPAT3 + DGAT2 + SLC44A1 + AGPAT5 + LPGAT1 ,
+         data = data,
+         family = binomial())
+
+pred <- predict(f,newdata = data,type = "response")
+data$pred <- pred
+
+
+ROC <- roc(data$group,data$pred,ci = T)  
+ROC
+
+
+pdf(file = "NPC_CIH_logistic-roc.pdf",width = 6,height = 6)
+plot(ROC,col= "red",lwd = 2,
+     legacy.axes=T,print.auc=TRUE,
+     print.thres=F)
+dev.off()
+
+
+#多个指标画在一张图上
+ROClist <- list()
+for (i in 1:length(gene)) {
+  ROClist[[i]] <- roc(data$group,data[,i])
+}
+#求auc
+auclist <- list()
+for (i in 1:length(gene)) {
+  auclist[[i]] <- paste0(gene[i],"-auc",round(auc(ROClist[[i]]),3))
+}
+
+auc<- unlist(auclist)
+
+mycol <- c("#4e62ab",
+           "#469eb4",
+           "#87cfa4",
+           "#cbe99d",
+           "#fdb96a",
+           "#f57547")
+
+pdf(file = "ROC-all-pos.pdf",width = 6,height = 6)
+plot(ROClist[[1]],col = mycol[1],legacy.axes=T)
+for (i in 2:length(gene)) {
+  plot(ROClist[[i]],add = T,col = mycol[i])
+}
+#添加图例
+legend("bottomright", legend=auc,col=mycol,lty=1,cex = 0.7)
+dev.off()
+
+
+#多个指标分开画
+
+for (i in 1:length(gene)) {
+  pdf(file = paste0(gene[i],"-roc.pdf"),width = 6,height = 6)
+  plot(ROClist[[i]],col = mycol[i],legacy.axes=T,lwd=2,
+       print.auc = T,print.thres = T)
+  dev.off()
+}
+
+
+
+#############按区域分组#############
+data4 <- data3[data3$region %in% c("Cancer","Epithelium"),]
+data4 <- data4[,-7]
+
+data4$region <- replace(data4$region,data4$region == "Cancer",1)
+data4$region <- replace(data4$region,data4$region == "Epithelium",0)
+
+colnames(data4)[6] <- "group"
+data <- data4
+data$group <- factor(data$group)
+str(data)
+
+####所有指标联合
+#建立逻辑回归
+f <- glm(group ~ AGPAT3 + DGAT2 + SLC44A1 + AGPAT5 + LPGAT1 ,
+         data = data,
+         family = binomial())
+
+pred <- predict(f,newdata = data,type = "response")
+data$pred <- pred
+
+
+ROC <- roc(data$group,data$pred,ci = T)  
+ROC
+
+
+pdf(file = "logistic-roc.pdf",width = 6,height = 6)
+plot(ROC,col= "red",lwd = 2,
+     legacy.axes=T,print.auc=TRUE,
+     print.thres=F)
+dev.off()
+
+
+#多个指标画在一张图上
+ROClist <- list()
+for (i in 1:length(gene)) {
+  ROClist[[i]] <- roc(data$group,data[,i])
+}
+#求auc
+auclist <- list()
+for (i in 1:length(gene)) {
+  auclist[[i]] <- paste0(gene[i],"-auc",round(auc(ROClist[[i]]),3))
+}
+
+auc<- unlist(auclist)
+
+mycol <- c("#4e62ab",
+           "#469eb4",
+           "#87cfa4",
+           "#cbe99d",
+           "#fdb96a",
+           "#f57547")
+
+pdf(file = "ROC-all-pos.pdf",width = 6,height = 6)
+plot(ROClist[[1]],col = mycol[1],legacy.axes=T)
+for (i in 2:length(gene)) {
+  plot(ROClist[[i]],add = T,col = mycol[i])
+}
+#添加图例
+legend("bottomright", legend=auc,col=mycol,lty=1,cex = 0.7)
+dev.off()
+
+
+#多个指标分开画
+
+for (i in 1:length(gene)) {
+  pdf(file = paste0(gene[i],"-roc.pdf"),width = 6,height = 6)
+  plot(ROClist[[i]],col = mycol[i],legacy.axes=T,lwd=2,
+       print.auc = T,print.thres = T)
+  dev.off()
+}
+
+
+
+library(openxlsx)
+library(ggplot2)
+library(ggpubr)
+
+data <- read.xlsx("imput-NPC-EBER.xlsx")
+gene<- c("AGPAT3",
+         "DGAT2",
+         "SLC44A1",
+         "AGPAT5",
+         "LPGAT1")
+table(data$region)
+data$region[data$region %in% "Cancerimmune"]<-"Cancer_immune"
+table(data$region)
+colnames(data)[ncol(data)-1]<-"Group"
+data$region<-factor(data$region,levels = c("Cancer","Cancer_immune","Epithelium","Fibroblast","Immune"))
+
+
+# NPC和CIH
+for (i in 1:length(gene)) {
+  data1 <- data[,c("region",gene[i],"Group")]
+  #自定义图表主题，对图表做精细调整；
+  top.mar=0.2
+  right.mar=0.2
+  bottom.mar=0.2
+  left.mar=0.2
+  
+  #主题1；
+  #隐藏坐标轴轴，并对字体样式、颜色、刻度长度等进行限定；
+  mytheme1<-theme_classic()+
+    theme(text=element_text(family = "sans",colour ="gray30",size = 12),
+          #axis.line = element_blank(),
+          axis.ticks = element_line(size = 0.6,colour = "gray30"),
+          axis.ticks.length = unit(1.5,units = "mm"),
+          axis.text.x = element_text(angle = 45,vjust = 1,hjust = 1),
+          plot.margin=unit(x=c(top.mar,right.mar,bottom.mar,left.mar),
+                           units="inches"))
+  
+  #自定义颜色；
+  mycolor <- c("#0077c1","#00a99e","#46b648","#3886c5","#ff1620","#752995")
+  
+  #使用ggpubr绘制柱形图(默认是堆叠图)；
+  #width为柱子宽度，0~1之间；
+  p1 <- ggbarplot(data1, x = "region",
+                  y = gene[i],
+                  color = "Group",
+                  fill = "Group",
+                  alpha =0.3,
+                  width=0.5,
+                  position = position_dodge(0.65),
+                  add = "mean_se")+
+    xlab("")+
+    stat_compare_means(method = "wilcox.test",
+                       aes(group = Group),
+                       label =  "p.signif")+
+    scale_colour_manual(values=alpha(mycolor[3:4],1))+
+    scale_fill_manual(values=alpha(mycolor[3:4],0.5))+
+    mytheme1
+  pdf(file=paste0(gene[i],".pdf"), width=6, height=5)
+  print(p1)
+  dev.off()
+}
+
+
+###EBER
+data <- subset(data,EBER != "CIH")
+for (i in 1:length(gene)) {
+  data1 <- data[,c("region",gene[i],"EBER")]
+  p1 <- ggbarplot(data1, x = "region",
+                  y = gene[i],
+                  #color = "EBER",
+                  fill = "EBER",add = "mean_se",
+                  position = position_dodge(0.8), 
+                  width = 0.5, size = 1, legend = 'right',
+                  #alpha =0.3
+                  add.params = list(size = 1)
+  )+
+    xlab("")+
+    scale_fill_manual(values = c('#B3DE69', '#FDB462')) +
+    stat_compare_means(method = "wilcox.test",
+                       aes(group = EBER),
+                       label =  "p.signif")+
+    theme_classic()+
+    theme(axis.title=element_text(size=13,face="plain",color="black"),
+          axis.text = element_text(size=11,face="plain",color="black"),
+          axis.title.x = element_blank(),
+          axis.text.x = element_text(angle = 45,vjust = 1,hjust = 1),
+          panel.background=element_rect(colour="black",fill=NA),
+          panel.grid.minor=element_blank(),
+          legend.position="right",
+          legend.background=element_rect(colour=NA,fill=NA),
+          axis.ticks=element_line(colour="black"))
+  pdf(file=paste0(gene[i],".pdf"), width=6, height=5)
+  print(p1)
+  dev.off()
+}
+
+
+library(openxlsx)
+library(ggplot2)
+library(ggpubr)
+
+data <- read.xlsx("imput-NPC-EBER.xlsx")
+gene<- c("AGPAT3",
+         "DGAT2",
+         "SLC44A1",
+         "AGPAT5",
+         "LPGAT1")
+table(data$region)
+data$region[data$region %in% "Cancerimmune"]<-"Cancer_immune"
+table(data$region)
+colnames(data)[ncol(data)-1]<-"Group"
+data$region<-factor(data$region,levels = c("Cancer","Cancer_immune","Epithelium","Fibroblast","Immune"))
+
+
+# NPC和CIH
+for (i in 1:length(gene)) {
+  data1 <- data[,c("region",gene[i],"Group")]
+  #自定义图表主题，对图表做精细调整；
+  top.mar=0.2
+  right.mar=0.2
+  bottom.mar=0.2
+  left.mar=0.2
+  
+  #主题1；
+  #隐藏坐标轴轴，并对字体样式、颜色、刻度长度等进行限定；
+  mytheme1<-theme_classic()+
+    theme(text=element_text(family = "sans",colour ="gray30",size = 12),
+          axis.line = element_blank(),
+          axis.ticks = element_line(size = 0.6,colour = "gray30"),
+          axis.ticks.length = unit(1.5,units = "mm"),
+          axis.text.x = element_text(angle = 45,vjust = 1,hjust = 1),
+          plot.margin=unit(x=c(top.mar,right.mar,bottom.mar,left.mar),
+                           units="inches"))
+  
+  #自定义颜色；
+  mycolor <- c("#0077c1","#00a99e","#6bc72b","#ff5a20","#ff1620","#752995")
+  
+  #使用ggpubr绘制柱形图(默认是堆叠图)；
+  #width为柱子宽度，0~1之间；
+  p1 <- ggbarplot(data1, x = "region",
+                  y = gene[i],
+                  color = "Group",
+                  fill = "Group",
+                  alpha =0.3,
+                  width=0.5,
+                  position = position_dodge(0.65),
+                  add = "mean_se")+
+    xlab("")+
+    stat_compare_means(method = "wilcox.test",
+                       aes(group = Group),
+                       label =  "p.signif")+
+    scale_colour_manual(values=alpha(mycolor[3:4],1))+
+    scale_fill_manual(values=alpha(mycolor[3:4],0.5))+
+    mytheme1
+  pdf(file=paste0(gene[i],".pdf"), width=6, height=5)
+  print(p1)
+  dev.off()
+}
+
+
+###EBER
+data <- subset(data,EBER != "CIH")
+for (i in 1:length(gene)) {
+  data1 <- data[,c("region",gene[i],"EBER")]
+  p1 <- ggbarplot(data1, x = "region",
+                  y = gene[i],
+                  #color = "EBER",
+                  fill = "EBER",add = "mean_se",
+                  position = position_dodge(0.8), 
+                  width = 0.5, size = 0.5, legend = 'right',
+                  #alpha =0.3
+                  add.params = list(size = 0.5)
+  )+
+    xlab("")+
+    scale_fill_manual(values = c('#B3DE69', '#FDB462')) +
+    stat_compare_means(method = "wilcox.test",
+                       aes(group = EBER),
+                       label =  "p.signif")+
+    theme_classic()+
+    theme(axis.title=element_text(size=13,face="plain",color="black"),
+          axis.text = element_text(size=11,face="plain",color="black"),
+          axis.title.x = element_blank(),
+          axis.text.x = element_text(angle = 45,vjust = 1,hjust = 1),
+          panel.background=element_rect(colour="black",fill=NA),
+          panel.grid.minor=element_blank(),
+          legend.position="right",
+          legend.key = element_rect(colour = "black", linewidth = 0.5),
+          legend.background=element_rect(colour=NA,fill=NA),
+          axis.ticks=element_line(colour="black"))
+  pdf(file=paste0(gene[i],".pdf"), width=6, height=5)
+  print(p1)
+  dev.off()
+}
